@@ -12,3 +12,11 @@
 
 # macOS folder attributes
 .DS_Store 
+ 
+# Python backend (API)
+api/venv/
+api/__pycache__/
+api/**/*.pyc
+
+# Service account / credentials (do not commit)
+sapient-biplane-465506-h5-8090a08f3a6f.json

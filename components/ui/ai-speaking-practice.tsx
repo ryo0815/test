@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect } from "react"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { Mic, Square, SkipForward, CheckCircle, XCircle } from "lucide-react"
+import { Mic, Square, SkipForward } from "lucide-react"
 
 interface AISpeakingPracticeProps {
   targetText: string
@@ -13,18 +13,57 @@ interface AISpeakingPracticeProps {
   onNextQuestion: () => void
 }
 
-interface EvaluationResult {
-  pronunciationScore: number;
-  overallGrade: 'A' | 'B' | 'C' | 'D' | 'E';
-  isPass: boolean;
-  improvements: string[];
-  positives: string[];
-  feedback: string;
-  recognizedText: string;
-  accuracyScore: number;
-  fluencyScore: number;
-  completenessScore: number;
+interface AdvancedAnalysisResult {
+    success: boolean;
+    overallScore?: number;
+    katakanaDetection?: {
+      detected: boolean;
+      confidence: number;
+      indicators: string[];
+    };
+    pitchAnalysis?: any;
+    rhythmAnalysis?: any;
+    phonemeAnalysis?: any;
+    detailedFeedback?: string[];
+    error?: string;
 }
+
+interface PronunciationResult {
+  overallGrade: 'A' | 'B' | 'C' | 'D' | 'E'
+  gradeDescription?: string
+  pronunciationScore?: number
+  recognizedText?: string
+  improvements: string[]
+  positives: string[]
+  feedback: string
+  isPass: boolean
+  error?: string
+  advancedAnalysis?: AdvancedAnalysisResult
+}
+
+// デバッグ用に詳細分析結果を表示するコンポーネント
+function AdvancedAnalysisDetails({ analysis }: { analysis: AdvancedAnalysisResult }) {
+    if (!analysis || !analysis.success) {
+        return null;
+    }
+
+    return (
+        <div className="mt-4 p-3 bg-gray-50 rounded-lg text-left text-xs text-gray-600">
+            <h4 className="text-sm font-semibold text-gray-700 mb-2">詳細分析 (デバッグ用)</h4>
+            <p><strong>総合スコア (Python):</strong> {analysis.overallScore?.toFixed(2)}</p>
+            {analysis.katakanaDetection && (
+                <p><strong>カタカナ検出:</strong> {analysis.katakanaDetection.detected ? 'はい' : 'いいえ'} (信頼度: {analysis.katakanaDetection.confidence.toFixed(2)})</p>
+            )}
+            {analysis.pitchAnalysis && (
+                 <p><strong>平均ピッチ:</strong> {analysis.pitchAnalysis.mean_pitch?.toFixed(2)} Hz</p>
+            )}
+            {analysis.rhythmAnalysis && (
+                 <p><strong>テンポ:</strong> {analysis.rhythmAnalysis.tempo?.toFixed(2)} BPM</p>
+            )}
+        </div>
+    );
+}
+
 
 export function AISpeakingPractice({
   targetText,
@@ -35,7 +74,7 @@ export function AISpeakingPractice({
 }: AISpeakingPracticeProps) {
   const [isRecording, setIsRecording] = useState(false)
   const [isProcessing, setIsProcessing] = useState(false)
-  const [evaluationResult, setEvaluationResult] = useState<EvaluationResult | null>(null)
+  const [evaluationResult, setEvaluationResult] = useState<PronunciationResult | null>(null)
   const mediaRecorder = useRef<MediaRecorder | null>(null)
   const audioChunks = useRef<Blob[]>([])
   const recorderMimeType = useRef<string>('')
@@ -52,9 +91,6 @@ export function AISpeakingPractice({
     const length = buffer.length * numOfChan * 2 + 44
     const wavBuffer = new ArrayBuffer(length)
     const view = new DataView(wavBuffer)
-    const channels = []
-    let i, sample
-    let offset = 0
     let pos = 0
 
     const setUint16 = (data: number) => {
@@ -66,36 +102,33 @@ export function AISpeakingPractice({
       pos += 4
     }
 
-    // Write WAVE header
+    // RIFF header
     setUint32(0x46464952) // "RIFF"
-    setUint32(length - 8) // file length - 8
+    setUint32(length - 8)
     setUint32(0x45564157) // "WAVE"
-
-    // Write "fmt " sub-chunk
+    // fmt sub-chunk
     setUint32(0x20746d66) // "fmt "
-    setUint32(16) // chunk size
-    setUint16(1) // audio format 1 (PCM)
+    setUint32(16)
+    setUint16(1) // PCM
     setUint16(numOfChan)
     setUint32(buffer.sampleRate)
     setUint32(buffer.sampleRate * 2 * numOfChan) // byte rate
     setUint16(numOfChan * 2) // block align
     setUint16(16) // bits per sample
-
-    // Write "data" sub-chunk
+    // data sub-chunk
     setUint32(0x61746164) // "data"
     setUint32(length - pos - 4)
 
-    // Get PCM data
-    for (i = 0; i < buffer.numberOfChannels; i++) {
+    const channels = []
+    for (let i = 0; i < buffer.numberOfChannels; i++) {
       channels.push(buffer.getChannelData(i))
     }
 
-    // Write PCM samples
+    let offset = 0
     while (pos < length) {
-      for (i = 0; i < numOfChan; i++) {
-        sample = Math.max(-1, Math.min(1, channels[i][offset])) // clamp
-        sample = sample < 0 ? sample * 0x8000 : sample * 0x7fff // scale to 16-bit
-        view.setInt16(pos, sample, true)
+      for (let i = 0; i < numOfChan; i++) {
+        const sample = Math.max(-1, Math.min(1, channels[i][offset]))
+        view.setInt16(pos, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true)
         pos += 2
       }
       offset++
@@ -108,14 +141,10 @@ export function AISpeakingPractice({
     const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 })
     const arrayBuffer = await blob.arrayBuffer()
 
-    if (arrayBuffer.byteLength === 0) {
-      throw new Error("Cannot process empty audio file.")
+    if (arrayBuffer.byteLength < 100) { // Check for minimal size
+        throw new Error("Cannot process empty or very small audio file.");
     }
-
     const audioBuffer = await audioContext.decodeAudioData(arrayBuffer)
-    if (audioBuffer.length === 0) {
-      throw new Error("Decoded audio buffer is empty.")
-    }
     return audioBufferToWav(audioBuffer)
   }
 
@@ -125,17 +154,15 @@ export function AISpeakingPractice({
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { sampleRate: 16000, channelCount: 1 }
       })
-
-      // Find a supported MIME type
-      const mimeTypes = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm'];
+      
+      const mimeTypes = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm', 'audio/wav'];
       const supportedMimeType = mimeTypes.find(type => MediaRecorder.isTypeSupported(type));
-
+      
       if (!supportedMimeType) {
-        alert("お使いのブラウザは音声録音に対応していません。");
+        alert("Your browser does not support audio recording.");
         return;
       }
       recorderMimeType.current = supportedMimeType;
-      console.log(`[Recording] Using supported MIME type: ${recorderMimeType.current}`);
 
       const recorder = new MediaRecorder(stream, { mimeType: recorderMimeType.current })
       mediaRecorder.current = recorder
@@ -146,7 +173,7 @@ export function AISpeakingPractice({
       setIsRecording(true)
     } catch (error) {
       console.error("Microphone access error:", error)
-      alert("マイクへのアクセスを許可してください。")
+      alert("Please allow microphone access.")
     }
   }
 
@@ -167,11 +194,9 @@ export function AISpeakingPractice({
 
     try {
       const audioBlob = new Blob(audioChunks.current, { type: recorderMimeType.current })
-      console.log(`[Speech Processing] Created audioBlob with size: ${audioBlob.size}`);
-
-      if (audioBlob.size < 500) { // Check for a minimal size (500 bytes)
-        console.error("[Speech Processing] Recorded audio blob is too small. Probably silence.");
-        alert("録音された音声が短すぎるか、無音です。もう一度お試しください。");
+      
+      if (audioBlob.size < 1000) {
+        alert("Recorded audio is too short or silent. Please try again.");
         setIsProcessing(false);
         onIncorrect();
         return;
@@ -187,15 +212,13 @@ export function AISpeakingPractice({
         method: "POST",
         body: formData,
       })
-      const result = await response.json()
+      const result: PronunciationResult = await response.json()
 
       if (response.ok) {
         setEvaluationResult(result)
-        // The onComplete callback is now only responsible for marking the phrase as complete.
-        // The user explicitly clicks "Next" or "Retry" to proceed.
-        const isPass = result.overallGrade === 'A' || result.overallGrade === 'B'
-        if (isPass) {
-          onComplete(result.pronunciationScore)
+        console.log("Evaluation Result:", result); // デバッグ用に結果をコンソール出力
+        if (result.isPass) {
+          onComplete(result.pronunciationScore || 0)
         } else {
           onIncorrect()
         }
@@ -205,54 +228,82 @@ export function AISpeakingPractice({
 
     } catch (error) {
       console.error("Evaluation processing error:", error)
-      alert("音声の処理に失敗しました。もう一度お試しください。")
-      setEvaluationResult(null) // Clear any previous results
+      alert(`An error occurred during processing: ${error instanceof Error ? error.message : 'Unknown error'}`)
+      setEvaluationResult(null)
       onIncorrect()
     } finally {
       setIsProcessing(false)
     }
   }
   
-  // This function is called when the user wants to try the same question again
   const handleRetry = () => {
     setEvaluationResult(null);
-    setIsProcessing(false);
-    setIsRecording(false);
-    onIncorrect(); // This will keep the user on the same question
+    onIncorrect();
   }
 
   if (evaluationResult) {
-    const { overallGrade, isPass, improvements, pronunciationScore } = evaluationResult;
+    const { overallGrade, isPass, improvements, pronunciationScore, positives, feedback, recognizedText, advancedAnalysis } = evaluationResult;
     return (
       <Card className={`p-6 text-center space-y-4 rounded-2xl ${isPass ? 'bg-green-50 border-green-200' : 'bg-red-50 border-red-200'}`}>
         <div className="flex items-center justify-center gap-4">
            <h3 className={`text-6xl font-bold ${isPass ? 'text-green-500' : 'text-red-500'}`}>{overallGrade}</h3>
            <div>
               <p className={`px-4 py-1 rounded-full text-lg font-semibold ${isPass ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
-                {isPass ? '合格' : '不合格'}
+                {isPass ? 'Pass' : 'Try Again'}
               </p>
-              {/* <p className="text-sm text-slate-500 mt-1">スコア: {pronunciationScore}</p> */}
+              <p className="text-sm text-slate-500 mt-1">Score: {pronunciationScore}/100</p>
            </div>
         </div>
 
-        <div className="text-left bg-white p-4 rounded-lg space-y-2">
-            <h4 className="font-bold text-slate-700">改善アドバイス</h4>
-            <ul className="list-disc list-inside text-slate-600 space-y-1">
-                {improvements && improvements.length > 0 ? (
-                  improvements.map((item, index) => <li key={index} className="text-sm">{item}</li>)
-                ) : (
-                  <li className="text-sm text-slate-500">評価データがありません</li>
-                )}
-            </ul>
+        <div className="text-left bg-white p-4 rounded-lg space-y-3">
+            <h4 className="font-bold text-slate-700">Feedback</h4>
+            <p className="text-sm text-slate-600">{feedback}</p>
+            
+            {positives && positives.length > 0 && (
+              <div>
+                <h5 className="text-xs font-medium text-green-600 mb-1">Good Points</h5>
+                <ul className="text-xs text-gray-700 space-y-1">
+                  {positives.map((positive, index) => (
+                    <li key={index} className="flex items-center">
+                      <span className="text-green-500 mr-2">✓</span>
+                      {positive}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            
+            {improvements && improvements.length > 0 && (
+              <div>
+                <h5 className="text-xs font-medium text-orange-600 mb-1">Areas for Improvement</h5>
+                <ul className="text-xs text-gray-700 space-y-1">
+                  {improvements.map((improvement, index) => (
+                    <li key={index} className="flex items-center">
+                      <span className="text-orange-500 mr-2">→</span>
+                      {improvement}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
         </div>
+
+        {recognizedText && (
+          <div className="bg-white p-3 rounded">
+            <h5 className="text-xs font-medium text-gray-600 mb-1">Recognized Text</h5>
+            <p className="text-sm text-gray-800">"{recognizedText}"</p>
+          </div>
+        )}
+        
+        {advancedAnalysis && <AdvancedAnalysisDetails analysis={advancedAnalysis} />}
         
         <div className="flex flex-col space-y-3 pt-2">
             <Button onClick={onNextQuestion} size="lg">
-                次へ
+                Next
             </Button>
             {!isPass && (
                 <Button onClick={handleRetry} variant="outline" size="lg">
-                    再挑戦
+                    Retry
                 </Button>
             )}
         </div>
@@ -267,14 +318,11 @@ export function AISpeakingPractice({
           onClick={isRecording ? stopRecording : startRecording}
           disabled={isProcessing}
           size="lg"
-          className={`w-32 h-32 rounded-full text-white ${isRecording ? 'bg-red-500' : 'bg-blue-500'}`}
+          className={`w-32 h-32 rounded-full text-white transition-all duration-300 ${isRecording ? 'bg-red-500 animate-pulse' : 'bg-blue-500 hover:bg-blue-600'}`}
         >
           {isProcessing ? (
-            <span
-              className="text-base font-semibold whitespace-nowrap"
-              style={{ fontSize: '1.1rem', letterSpacing: '0.05em' }}
-            >
-              評価中...
+            <span className="text-base font-semibold animate-pulse">
+              Evaluating...
             </span>
           ) : (
             isRecording ? <Square className="w-12 h-12" /> : <Mic className="w-12 h-12" />
@@ -282,9 +330,9 @@ export function AISpeakingPractice({
         </Button>
         <Button variant="outline" onClick={onNextQuestion} disabled={isProcessing}>
           <SkipForward className="w-4 h-4 mr-2" />
-          スキップ
+          Skip
         </Button>
       </div>
     </div>
   )
-} 
+}

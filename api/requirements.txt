@@ -1,0 +1,12 @@
+fastapi
+uvicorn
+python-multipart
+google-cloud-speech
+praat-parselmouth
+jiwer
+Levenshtein
+textdistance
+pydub
+ffmpeg-python
+scipy
+numpy
